@@ -26,19 +26,19 @@
 ARG NODE_VERSION=22-alpine
 
 
-# ---- base: Node with pnpm (same version as package.json's `packageManager`) ----
+# ---- base: Node with Bun (musl-compatible for Alpine) ----
 FROM node:${NODE_VERSION} AS base
-RUN npm install -g pnpm@10.33.4
-RUN apk add --no-cache libc6-compat
+COPY --from=oven/bun:1-alpine /usr/local/bin/bun /usr/local/bin/bun
+RUN apk add --no-cache libc6-compat libgcc libstdc++
 
 
 # ---- deps: install production+dev dependencies for the build ----
 FROM base AS deps
 WORKDIR /app
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
-RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
-    pnpm install --frozen-lockfile --store-dir /pnpm/store
+COPY package.json bun.lock ./
+RUN --mount=type=cache,id=bun,target=/root/.bun/install/cache \
+    bun install --frozen-lockfile
 
 
 # ---- builder: compile the Next.js app ----
@@ -72,7 +72,7 @@ COPY . .
 
 RUN --mount=type=secret,id=sentry_auth_token,required=false \
     SENTRY_AUTH_TOKEN="$(cat /run/secrets/sentry_auth_token 2>/dev/null || true)" \
-    pnpm run build
+    bun run build
 
 
 # ---- runner: minimal runtime image ----
