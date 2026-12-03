@@ -9,7 +9,13 @@
  */
 
 /** Known gateway identifiers for conditional SDK loading */
-export type GatewayId = "stripe" | "adyen" | "paypal" | "razorpay" | "unknown";
+export type GatewayId =
+  | "stripe"
+  | "adyen"
+  | "paypal"
+  | "razorpay"
+  | "saspay"
+  | "unknown";
 
 /**
  * Map Spree PaymentMethod.type (API shorthand) → frontend gateway ID.
@@ -49,6 +55,13 @@ const GATEWAY_TYPE_MAP: Record<string, GatewayId> = {
   razorpay: "razorpay",
   "SpreeRazorpayCheckout::Gateway": "razorpay",
   "Spree::Gateway::RazorpayGateway": "razorpay",
+  // SasPay (custom Spree payment method)
+  sas_pay: "saspay",
+  sas_pay_gateway: "saspay",
+  saspay: "saspay",
+  saspay_gateway: "saspay",
+  SasPayGateway: "saspay",
+  "Spree::Gateway::SasPayGateway": "saspay",
 };
 
 /**
@@ -56,7 +69,15 @@ const GATEWAY_TYPE_MAP: Record<string, GatewayId> = {
  * Returns "unknown" for unrecognised session-based gateways.
  */
 export function resolveGatewayId(paymentMethodType: string): GatewayId {
-  return GATEWAY_TYPE_MAP[paymentMethodType] ?? "unknown";
+  return (
+    GATEWAY_TYPE_MAP[paymentMethodType] ??
+    GATEWAY_TYPE_MAP[paymentMethodType.toLowerCase()] ??
+    "unknown"
+  );
+}
+
+export function saspaySessionStorageKey(cartId: string): string {
+  return `saspay-session:${cartId}`;
 }
 
 /**

@@ -38,6 +38,7 @@ vi.mock("@/lib/utils/path", () => ({
 }));
 
 import { confirmPaymentAndCompleteCart } from "@/lib/data/payment";
+import { saspaySessionStorageKey } from "@/lib/utils/payment-gateway";
 import ConfirmPaymentPage from "../[id]/page";
 
 const mockConfirm = vi.mocked(confirmPaymentAndCompleteCart);
@@ -55,6 +56,7 @@ describe("ConfirmPaymentPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSearchParams = new URLSearchParams();
+    window.sessionStorage.clear();
   });
 
   it("shows loading spinner", async () => {
@@ -87,6 +89,86 @@ describe("ConfirmPaymentPage", () => {
         undefined,
       );
       expect(mockReplace).toHaveBeenCalledWith("/us/en/order-placed/cart-1");
+    });
+  });
+
+  it("recovers and clears the SasPay session ID when the provider returns without it", async () => {
+    window.sessionStorage.setItem(
+      saspaySessionStorageKey("cart-1"),
+      "saspay-session-1",
+    );
+    mockConfirm.mockResolvedValue({
+      success: true as const,
+      order: { id: "cart-1" },
+    });
+
+    await act(async () => {
+      renderPage();
+    });
+
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledWith(
+        "cart-1",
+        "saspay-session-1",
+        undefined,
+        undefined,
+        undefined,
+      );
+      expect(
+        window.sessionStorage.getItem(saspaySessionStorageKey("cart-1")),
+      ).toBeNull();
+    });
+  });
+
+  it("clears the stored session after SasPay confirms a terminal failure", async () => {
+    const sessionId = "saspay-session-1";
+    mockSearchParams.set("session", sessionId);
+    window.sessionStorage.setItem(saspaySessionStorageKey("cart-1"), sessionId);
+    mockConfirm.mockResolvedValue({
+      success: false as const,
+      error: "Payment was not successful. Please try again.",
+    });
+
+    await act(async () => {
+      renderPage();
+    });
+
+    await waitFor(() => {
+      expect(
+        window.sessionStorage.getItem(saspaySessionStorageKey("cart-1")),
+      ).toBeNull();
+      expect(mockReplace).toHaveBeenCalledWith(
+        expect.stringContaining("/us/en/checkout/cart-1?payment_error="),
+      );
+    });
+  });
+
+  it("keeps the stored session when SasPay is still awaiting confirmation", async () => {
+    const sessionId = "saspay-session-1";
+    window.sessionStorage.setItem(saspaySessionStorageKey("cart-1"), sessionId);
+    mockConfirm.mockResolvedValue({
+      success: false as const,
+      error: "Payment is not confirmed yet. Please try again.",
+    });
+
+    await act(async () => {
+      renderPage();
+    });
+
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledWith(
+        "cart-1",
+        sessionId,
+        undefined,
+        undefined,
+        undefined,
+      );
+      expect(
+        window.sessionStorage.getItem(saspaySessionStorageKey("cart-1")),
+      ).toBe(sessionId);
+      expect(mockReplace).toHaveBeenCalledWith(
+        expect.stringContaining("/us/en/checkout/cart-1?payment_error="),
+      );
     });
   });
 

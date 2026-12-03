@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import { use, useEffect, useRef } from "react";
 import { confirmPaymentAndCompleteCart } from "@/lib/data/payment";
 import { extractBasePath } from "@/lib/utils/path";
+import { saspaySessionStorageKey } from "@/lib/utils/payment-gateway";
 
 interface ConfirmPaymentPageProps {
   params: Promise<{
@@ -41,7 +42,11 @@ export default function ConfirmPaymentPage({
 
     // Stripe: ?session={spreeSessionId}
     // Adyen:  ?sessionId={adyenSessionId}&redirectResult=...
-    const sessionId = searchParams.get("session");
+    const storedSasPaySessionId = window.sessionStorage.getItem(
+      saspaySessionStorageKey(cartId),
+    );
+    const sessionId =
+      searchParams.get("session") ?? storedSasPaySessionId ?? undefined;
     const sessionResult = searchParams.get("sessionResult");
     const redirectResult = searchParams.get("redirectResult");
     const adyenSessionId = searchParams.get("sessionId");
@@ -56,6 +61,9 @@ export default function ConfirmPaymentPage({
       );
 
       if (result.success) {
+        if (sessionId && storedSasPaySessionId === sessionId) {
+          window.sessionStorage.removeItem(saspaySessionStorageKey(cartId));
+        }
         // Cache the completed order for the thank-you page
         if (result.order) {
           const { cacheCompletedOrder } = await import(
@@ -66,6 +74,13 @@ export default function ConfirmPaymentPage({
 
         router.replace(`${basePath}/order-placed/${cartId}`);
       } else {
+        if (
+          sessionId &&
+          storedSasPaySessionId === sessionId &&
+          result.error === "Payment was not successful. Please try again."
+        ) {
+          window.sessionStorage.removeItem(saspaySessionStorageKey(cartId));
+        }
         const errorMessage = encodeURIComponent(
           result.error || t("paymentError"),
         );

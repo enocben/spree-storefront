@@ -25,6 +25,12 @@ function cartTag(surface: Surface): string {
   return `cart${cacheTagSuffix(surface)}`;
 }
 
+function paymentSessionStatusError(status: string): string {
+  return ["failed", "canceled", "expired"].includes(status)
+    ? "Payment was not successful. Please try again."
+    : "Payment is not confirmed yet. Please try again.";
+}
+
 export async function createCheckoutPaymentSession(
   cartId: string,
   paymentMethodId: string,
@@ -223,7 +229,11 @@ export async function confirmPaymentAndCompleteCart(
       const completedOrder = await getCompletedOrder(cartId, surface).catch(
         () => null,
       );
-      return { success: true, order: completedOrder };
+      if (completedOrder) return { success: true, order: completedOrder };
+      return {
+        success: false,
+        error: "Couldn't find the order after payment. Please contact support.",
+      };
     }
 
     if (cart.current_step === "complete") {
@@ -241,10 +251,10 @@ export async function confirmPaymentAndCompleteCart(
         sessionResult ? { session_result: sessionResult } : undefined,
         options,
       );
-      if (completeResult.status === "failed") {
+      if (completeResult.status !== "completed") {
         return {
           success: false,
-          error: "Payment was not successful. Please try again.",
+          error: paymentSessionStatusError(completeResult.status),
         };
       }
     } else if (redirectResult) {
@@ -264,12 +274,17 @@ export async function confirmPaymentAndCompleteCart(
         },
         options,
       );
-      if (completeResult.status === "failed") {
+      if (completeResult.status !== "completed") {
         return {
           success: false,
-          error: "Payment was not successful. Please try again.",
+          error: paymentSessionStatusError(completeResult.status),
         };
       }
+    } else {
+      return {
+        success: false,
+        error: "A payment session is required to confirm this payment.",
+      };
     }
 
     // Pass the verified surface so completion doesn't re-resolve from the

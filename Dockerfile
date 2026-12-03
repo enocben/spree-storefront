@@ -6,6 +6,7 @@
 #   docker build \
 #     --build-arg SPREE_API_URL=https://your-spree.example.com \
 #     --build-arg SPREE_PUBLISHABLE_KEY=your_publishable_key \
+#     --build-arg SPREE_IMAGES_URL=https://your-assets.example.com \
 #     -t storefront .
 #
 # Run:
@@ -17,6 +18,7 @@
 #   SENTRY_AUTH_TOKEN=... docker build \
 #     --build-arg SPREE_API_URL=... \
 #     --build-arg SPREE_PUBLISHABLE_KEY=... \
+#     --build-arg SPREE_IMAGES_URL=... \
 #     --build-arg SENTRY_DSN=... \
 #     --build-arg SENTRY_ORG=... \
 #     --build-arg SENTRY_PROJECT=... \
@@ -52,8 +54,10 @@ ENV NODE_ENV=production
 # that fetch from Spree (categories, products, etc.).
 ARG SPREE_API_URL
 ARG SPREE_PUBLISHABLE_KEY
+ARG SPREE_IMAGES_URL
 ENV SPREE_API_URL=$SPREE_API_URL \
-    SPREE_PUBLISHABLE_KEY=$SPREE_PUBLISHABLE_KEY
+    SPREE_PUBLISHABLE_KEY=$SPREE_PUBLISHABLE_KEY \
+    SPREE_IMAGES_URL=$SPREE_IMAGES_URL
 
 # Optional Sentry release/source-map upload. When SENTRY_DSN is empty,
 # next.config.ts skips withSentryConfig entirely, so the build still works.

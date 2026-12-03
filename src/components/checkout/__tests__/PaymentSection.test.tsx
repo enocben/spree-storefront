@@ -121,6 +121,12 @@ const adyenMethod = {
   type: "adyen",
   session_required: true,
 } as unknown as PaymentMethod;
+const saspayMethod = {
+  id: "pm_saspay",
+  name: "SasPay",
+  type: "sas_pay",
+  session_required: true,
+} as unknown as PaymentMethod;
 
 const cart = {
   id: "cart_1",
@@ -192,9 +198,19 @@ const adyenSession = {
     external_data: { session_data: "adyen_data" },
   },
 };
+const saspaySession = {
+  success: true,
+  session: {
+    id: "ps_saspay",
+    external_id: "saspay-payment",
+    amount: "10.00",
+    external_data: {},
+  },
+};
 
 describe("PaymentSection", () => {
   beforeEach(() => {
+    window.sessionStorage.clear();
     getCreditCards.mockReset();
     createCheckoutPaymentSession.mockReset();
     updateCheckoutPaymentSession.mockReset();
@@ -248,6 +264,65 @@ describe("PaymentSection", () => {
       expect.any(Object),
     );
     expect(screen.getByTestId("adyen-form")).toHaveTextContent("adyen_session");
+  });
+
+  it("creates a SasPay session only after collecting its required details", async () => {
+    const ref = createRef<PaymentSectionHandle>();
+    const saspayCart = {
+      ...cart,
+      payment_methods: [saspayMethod],
+    } as Cart;
+    createCheckoutPaymentSession.mockResolvedValue(saspaySession);
+    const updateBilling = vi.fn().mockResolvedValue(saspayCart);
+
+    render(
+      section(saspayCart, vi.fn(), {
+        ref,
+        onUpdateBillingAddress: updateBilling,
+      }),
+    );
+
+    expect(createCheckoutPaymentSession).not.toHaveBeenCalled();
+    await act(async () => {
+      await ref.current?.submit();
+    });
+    expect(createCheckoutPaymentSession).not.toHaveBeenCalled();
+    expect(updateBilling).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("saspayNetwork"), {
+      target: { value: "mtn_bj" },
+    });
+    fireEvent.change(screen.getByLabelText("saspayPhone"), {
+      target: { value: "+22997000000" },
+    });
+    fireEvent.change(screen.getByLabelText("saspayOtp"), {
+      target: { value: "123456" },
+    });
+
+    await act(async () => {
+      await ref.current?.submit();
+    });
+
+    expect(createCheckoutPaymentSession).toHaveBeenCalledWith(
+      "cart_1",
+      "pm_saspay",
+      expect.objectContaining({
+        network: "mtn_bj",
+        phone: "+22997000000",
+        otp: "123456",
+        return_url: expect.stringContaining("/confirm-payment/cart_1"),
+      }),
+    );
+    expect(window.sessionStorage.getItem("saspay-session:cart_1")).toBe(
+      "ps_saspay",
+    );
+    expect(
+      window.sessionStorage.getItem("saspay-session:cart_1"),
+    ).not.toContain("+22997000000");
+    expect(screen.getByText("saspayPending")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "saspayVerifyPayment" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps the Adyen session when a Stripe total update resolves after switching to Adyen", async () => {

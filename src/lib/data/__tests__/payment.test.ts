@@ -367,30 +367,51 @@ describe("payment server actions", () => {
       expect(mockClient.carts.complete).not.toHaveBeenCalled();
     });
 
-    it("skips session completion when no session ID provided", async () => {
+    it("does not complete the order while the session is still pending", async () => {
       mockClient.carts.get.mockResolvedValue({
         id: "cart-1",
         current_step: "payment",
       });
-      mockClient.carts.complete.mockResolvedValue(mockOrder);
+      mockClient.carts.paymentSessions.complete.mockResolvedValue({
+        id: "session-1",
+        status: "pending",
+      });
+
+      const result = await confirmPaymentAndCompleteCart("cart-1", "session-1");
+
+      expect(result).toEqual({
+        success: false,
+        error: "Payment is not confirmed yet. Please try again.",
+      });
+      expect(mockClient.carts.complete).not.toHaveBeenCalled();
+    });
+
+    it("does not finalize an open cart when the session ID is missing", async () => {
+      mockClient.carts.get.mockResolvedValue({
+        id: "cart-1",
+        current_step: "payment",
+      });
 
       const result = await confirmPaymentAndCompleteCart("cart-1");
 
       expect(mockClient.carts.paymentSessions.complete).not.toHaveBeenCalled();
-      expect(mockClient.carts.complete).toHaveBeenCalledWith("cart-1", {
-        spreeToken: "order-token-123",
-        token: undefined,
+      expect(mockClient.carts.complete).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: false,
+        error: "A payment session is required to confirm this payment.",
       });
-      expect(result).toEqual({ success: true, order: mockOrder });
     });
 
-    it("returns success when cart is not found (already completed by webhook)", async () => {
+    it("returns an error when cart and completed order are both missing", async () => {
       mockClient.carts.get.mockRejectedValue(new Error("Not found"));
 
       const result = await confirmPaymentAndCompleteCart("cart-1", "session-1");
 
       expect(mockClient.carts.complete).not.toHaveBeenCalled();
-      expect(result).toEqual({ success: true, order: null });
+      expect(result).toEqual({
+        success: false,
+        error: "Couldn't find the order after payment. Please contact support.",
+      });
     });
 
     it("returns error when complete throws non-403 error", async () => {
@@ -398,11 +419,14 @@ describe("payment server actions", () => {
         id: "cart-1",
         current_step: "payment",
       });
+      mockClient.carts.paymentSessions.complete.mockResolvedValue({
+        status: "completed",
+      });
       mockClient.carts.complete.mockRejectedValue(
         new Error("Order cannot be completed"),
       );
 
-      const result = await confirmPaymentAndCompleteCart("cart-1");
+      const result = await confirmPaymentAndCompleteCart("cart-1", "session-1");
 
       expect(result).toEqual({
         success: false,
@@ -415,24 +439,28 @@ describe("payment server actions", () => {
         id: "cart-1",
         current_step: "payment",
       });
+      mockClient.carts.paymentSessions.complete.mockResolvedValue({
+        status: "completed",
+      });
       const spreeError = Object.assign(new Error("Not authorized"), {
         status: 403,
       });
       mockClient.carts.complete.mockRejectedValue(spreeError);
 
-      const result = await confirmPaymentAndCompleteCart("cart-1");
+      const result = await confirmPaymentAndCompleteCart("cart-1", "session-1");
 
       expect(result).toEqual({ success: true, order: null });
     });
 
-    it("returns success when getCart throws (cart may have been completed)", async () => {
+    it("does not report success when getCart and completed-order lookup fail", async () => {
       mockClient.carts.get.mockRejectedValue("unexpected");
 
       const result = await confirmPaymentAndCompleteCart("cart-1");
 
-      // getCart() returns null on error (clears stale cookies),
-      // so confirmPaymentAndCompleteCart treats it as already completed
-      expect(result).toEqual({ success: true, order: null });
+      expect(result).toEqual({
+        success: false,
+        error: "Couldn't find the order after payment. Please contact support.",
+      });
     });
   });
 });

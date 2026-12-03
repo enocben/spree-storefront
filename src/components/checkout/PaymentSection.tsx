@@ -58,6 +58,7 @@ import {
   adyenMinorUnits,
   paypalClientId,
   resolveGatewayId,
+  saspaySessionStorageKey,
 } from "@/lib/utils/payment-gateway";
 
 export type PaymentCompleteResult =
@@ -160,6 +161,9 @@ export function PaymentSection({
     paymentMethods.find((pm) => pm.id === selectedMethodId) ??
     paymentMethods[0];
   const effectiveSelectedMethodId = selectedMethod?.id ?? "";
+  const selectedGatewayId = selectedMethod
+    ? resolveGatewayId(selectedMethod.type)
+    : "unknown";
   // Zero-amount check. A null amount (money fields are nullable for
   // prices-hidden guests) must NOT read as zero — that would complete
   // checkout with no payment. Only a real numeric 0 is a free order;
@@ -235,6 +239,10 @@ export function PaymentSection({
     setPaymentSessionId(sessionId);
   }, []);
   const [gatewayError, setGatewayError] = useState<string | null>(null);
+  const [saspayNetwork, setSaspayNetwork] = useState("");
+  const [saspayPhone, setSaspayPhone] = useState("");
+  const [saspayOtp, setSaspayOtp] = useState("");
+  const [saspaySessionId, setSaspaySessionId] = useState<string | null>(null);
   // Set when saving the billing address re-priced the cart. Kept apart from
   // gatewayError, which a new session clears and which shows only under a
   // session-based method, so the buyer sees why nothing was charged.
@@ -267,7 +275,15 @@ export function PaymentSection({
 
   // ── Session management ──────────────────────────────────────────────
   const createSession = useCallback(
-    async (cardId: string | null, method: PaymentMethod) => {
+    async (
+      cardId: string | null,
+      method: PaymentMethod,
+      additionalExternalData: Record<string, unknown> = {},
+    ): Promise<{
+      sessionId: string;
+      amount: string | null;
+      data: Record<string, unknown>;
+    } | null> => {
       const currentGatewayId = resolveGatewayId(method.type);
       const requestId = ++sessionRequestIdRef.current;
 
@@ -284,6 +300,7 @@ export function PaymentSection({
 
         const externalData: Record<string, unknown> = {
           return_url: returnUrl,
+          ...additionalExternalData,
         };
 
         if (currentGatewayId === "stripe" && cardId) {
@@ -298,17 +315,26 @@ export function PaymentSection({
           externalData,
         );
 
-        if (requestId !== sessionRequestIdRef.current) return;
+        if (requestId !== sessionRequestIdRef.current) return null;
 
         if (result.success && result.session) {
-          const extData = result.session.external_data;
-          if (extData && Object.keys(extData).length > 0) {
+          const extData = result.session.external_data ?? {};
+          if (
+            Object.keys(extData).length > 0 ||
+            currentGatewayId === "saspay"
+          ) {
             // Include external_id so gateway forms can access the
             // provider-side session/order ID (e.g. Adyen session ID).
-            const data = {
-              ...extData,
-              _external_id: result.session.external_id,
-            };
+            const data =
+              currentGatewayId === "saspay"
+                ? {
+                    checkout_url:
+                      typeof extData.checkout_url === "string"
+                        ? extData.checkout_url
+                        : "",
+                    _external_id: result.session.external_id,
+                  }
+                : { ...extData, _external_id: result.session.external_id };
             sessionSnapshotsRef.current.set(result.session.id, {
               amount: result.session.amount ?? requestedAmount,
               data: JSON.stringify(data),
@@ -316,15 +342,29 @@ export function PaymentSection({
             });
             setSessionExternalData(data);
             adoptSessionId(result.session.id);
+            if (currentGatewayId === "saspay") {
+              setSaspaySessionId(result.session.id);
+              window.sessionStorage.setItem(
+                saspaySessionStorageKey(cart.id),
+                result.session.id,
+              );
+            }
+            return {
+              sessionId: result.session.id,
+              amount: result.session.amount ?? requestedAmount,
+              data,
+            };
           } else {
             setGatewayError(t("failedToInitPayment"));
           }
         } else if (!result.success) {
           setGatewayError(result.error || t("failedToCreateSession"));
         }
+        return null;
       } catch {
-        if (requestId !== sessionRequestIdRef.current) return;
+        if (requestId !== sessionRequestIdRef.current) return null;
         setGatewayError(t("failedToInitPayment"));
+        return null;
       } finally {
         if (requestId === sessionRequestIdRef.current) {
           setLoading(false);
@@ -341,6 +381,38 @@ export function PaymentSection({
   // session holds the new amount; a payment submit waits for it. Updates run
   // one after another, so it settles only after every earlier one has.
   const amountSyncRef = useRef<Promise<boolean> | null>(null);
+
+  useEffect(() => {
+    if (selectedGatewayId !== "saspay") return;
+    const storedSessionId = window.sessionStorage.getItem(
+      saspaySessionStorageKey(cart.id),
+    );
+    if (!storedSessionId) return;
+
+    setSaspaySessionId(storedSessionId);
+    adoptSessionId(storedSessionId);
+    let active = true;
+    getCheckoutPaymentSession(cart.id, storedSessionId).then((result) => {
+      if (!active || !result.success || !result.session) return;
+      const externalData = result.session.external_data ?? {};
+      const data = {
+        checkout_url:
+          typeof externalData.checkout_url === "string"
+            ? externalData.checkout_url
+            : "",
+        _external_id: result.session.external_id,
+      };
+      sessionSnapshotsRef.current.set(storedSessionId, {
+        amount: result.session.amount ?? rawAmountDue,
+        data: JSON.stringify(data),
+        version: 0,
+      });
+      setSessionExternalData(data);
+    });
+    return () => {
+      active = false;
+    };
+  }, [adoptSessionId, cart.id, rawAmountDue, selectedGatewayId]);
 
   // Load saved cards (if authenticated), then create the first session for
   // `method`. Loading cards is async, so the shopper may pick another method
@@ -398,10 +470,17 @@ export function PaymentSection({
     if (!selectedMethod) return;
     if (isZeroAmount) return;
     if (!isSessionBased) return;
+    if (selectedGatewayId === "saspay") return;
 
     initRef.current = true;
     initSessionWithSavedCards(selectedMethod);
-  }, [selectedMethod, isSessionBased, initSessionWithSavedCards, isZeroAmount]);
+  }, [
+    selectedMethod,
+    isSessionBased,
+    initSessionWithSavedCards,
+    isZeroAmount,
+    selectedGatewayId,
+  ]);
 
   // Moves the live session to `requestedAmount`, in place when the provider
   // allows it. A payment submit waits for the update through amountSyncRef.
@@ -488,6 +567,10 @@ export function PaymentSection({
   useEffect(() => {
     if (!initRef.current) return;
     if (!isSessionBased || !selectedMethod) return;
+    if (selectedGatewayId === "saspay") {
+      lastTotalRef.current = rawAmountDue;
+      return;
+    }
     // Saved-card init is still loading and will create the session against
     // the server's current total; recreating it now would supersede the init
     // and drop the saved default card. Once the session exists this effect
@@ -509,6 +592,7 @@ export function PaymentSection({
     isSessionBased,
     paymentSessionId,
     selectedMethod,
+    selectedGatewayId,
     syncSessionAmount,
   ]);
 
@@ -539,6 +623,20 @@ export function PaymentSection({
 
     const newMethod = paymentMethods.find((pm) => pm.id === methodId);
     if (!newMethod) return;
+
+    if (resolveGatewayId(newMethod.type) === "saspay") {
+      sessionRequestIdRef.current += 1;
+      setSessionExternalData(null);
+      adoptSessionId(null);
+      setGatewayError(null);
+      gatewayHandleRef.current = null;
+      setLoading(false);
+      setSaspaySessionId(
+        window.sessionStorage.getItem(saspaySessionStorageKey(cart.id)),
+      );
+      lastTotalRef.current = rawAmountDue;
+      return;
+    }
 
     if (newMethod.session_required) {
       if (!initRef.current) {
@@ -779,6 +877,44 @@ export function PaymentSection({
     return { error: msg };
   }, [setProcessing, t]);
 
+  const navigateToSasPayConfirmation = useCallback(
+    (sessionId: string) => {
+      const basePath = extractBasePath(window.location.pathname);
+      const returnUrl = `${window.location.origin}${basePath}/confirm-payment/${cart.id}?session=${encodeURIComponent(sessionId)}`;
+      window.location.assign(returnUrl);
+    },
+    [cart.id],
+  );
+
+  const verifySasPaySession = useCallback(async () => {
+    if (!saspaySessionId) return;
+    setProcessing(true);
+    setGatewayError(null);
+    try {
+      const current = await getCheckoutPaymentSession(cart.id, saspaySessionId);
+      if (!current.success || !current.session) {
+        setGatewayError(t("failedToInitPayment"));
+        setProcessing(false);
+        return;
+      }
+      if (!sameAmount(current.session.amount, amountDueRef.current)) {
+        stopForNewTotal();
+        return;
+      }
+      navigateToSasPayConfirmation(saspaySessionId);
+    } catch {
+      setGatewayError(t("failedToInitPayment"));
+      setProcessing(false);
+    }
+  }, [
+    cart.id,
+    navigateToSasPayConfirmation,
+    saspaySessionId,
+    setProcessing,
+    stopForNewTotal,
+    t,
+  ]);
+
   // ── Submit ──────────────────────────────────────────────────────────
   useImperativeHandle(
     ref,
@@ -818,6 +954,15 @@ export function PaymentSection({
           setProcessing(true);
           setGatewayError(null);
 
+          const gatewayId = resolveGatewayId(selectedMethod.type);
+          if (gatewayId === "saspay" && !saspaySessionId) {
+            if (!saspayNetwork || !saspayPhone) {
+              completionInFlightRef.current = false;
+              setProcessing(false);
+              return { error: t("saspayRequiredFields") };
+            }
+          }
+
           try {
             // 1. Update billing address
             const updatedCart = await saveBillingAddress();
@@ -838,6 +983,70 @@ export function PaymentSection({
 
             // 2. Process payment based on method type
             if (selectedMethod.session_required) {
+              if (gatewayId === "saspay") {
+                if (saspaySessionId) {
+                  const existing = await getCheckoutPaymentSession(
+                    cart.id,
+                    saspaySessionId,
+                  );
+                  if (!existing.success || !existing.session) {
+                    completionInFlightRef.current = false;
+                    setProcessing(false);
+                    return { error: t("failedToInitPayment") };
+                  }
+                  if (
+                    !sameAmount(
+                      existing.session.amount,
+                      amountDueOf(updatedCart),
+                    ) ||
+                    !sameAmount(amountDueRef.current, rawAmountDue)
+                  ) {
+                    completionInFlightRef.current = false;
+                    return stopForNewTotal();
+                  }
+                  navigateToSasPayConfirmation(saspaySessionId);
+                  return {};
+                }
+
+                const attempt = await createSession(null, selectedMethod, {
+                  network: saspayNetwork,
+                  phone: saspayPhone,
+                  ...(saspayOtp ? { otp: saspayOtp } : {}),
+                });
+                if (!attempt) {
+                  completionInFlightRef.current = false;
+                  setProcessing(false);
+                  return { error: t("failedToInitPayment") };
+                }
+                setSaspayPhone("");
+                setSaspayOtp("");
+                if (
+                  !sameAmount(attempt.amount, rawAmountDue) ||
+                  !sameAmount(amountDueRef.current, rawAmountDue)
+                ) {
+                  completionInFlightRef.current = false;
+                  return stopForNewTotal();
+                }
+
+                const checkoutUrl = attempt.data.checkout_url;
+                if (typeof checkoutUrl === "string" && checkoutUrl.trim()) {
+                  let isSecureUrl = false;
+                  try {
+                    isSecureUrl = new URL(checkoutUrl).protocol === "https:";
+                  } catch {
+                    isSecureUrl = false;
+                  }
+                  if (isSecureUrl) {
+                    window.location.assign(checkoutUrl);
+                    return {};
+                  }
+                  setGatewayError(t("saspayInvalidCheckoutUrl"));
+                }
+                completionInFlightRef.current = false;
+                setProcessing(false);
+                return {};
+              }
+
               // Session-based flow (Stripe, Adyen, etc.)
               if (!(await awaitAmountSync())) {
                 setProcessing(false);
@@ -885,7 +1094,6 @@ export function PaymentSection({
               const clientSecret = sessionExternalData.client_secret as
                 | string
                 | undefined;
-              const gatewayId = resolveGatewayId(selectedMethod.type);
               const isStripe = gatewayId === "stripe";
               const isApprovalDriven =
                 gatewayId === "adyen" || gatewayId === "paypal";
@@ -970,6 +1178,12 @@ export function PaymentSection({
       stopForNewTotal,
       onPaymentComplete,
       cart.id,
+      createSession,
+      navigateToSasPayConfirmation,
+      saspayNetwork,
+      saspayOtp,
+      saspayPhone,
+      saspaySessionId,
       setProcessing,
       t,
     ],
@@ -1214,6 +1428,73 @@ export function PaymentSection({
                           <span className="ml-2 text-sm text-gray-500">
                             {t("loadingPaymentForm")}
                           </span>
+                        </div>
+                      )}
+
+                      {pmGatewayId === "saspay" && !loading && (
+                        <div className="space-y-4 p-4">
+                          {saspaySessionId ? (
+                            <>
+                              <p className="text-sm text-gray-600">
+                                {t("saspayPending")}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={verifySasPaySession}
+                                disabled={processing}
+                                className="w-full rounded-md border px-4 py-2 text-sm font-medium disabled:opacity-50"
+                              >
+                                {processing ? (
+                                  <Loader2 className="inline h-4 w-4 animate-spin" />
+                                ) : (
+                                  t("saspayVerifyPayment")
+                                )}
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <label className="block space-y-1 text-sm">
+                                <span>{t("saspayNetwork")}</span>
+                                <input
+                                  aria-label={t("saspayNetwork")}
+                                  autoComplete="off"
+                                  required
+                                  value={saspayNetwork}
+                                  onChange={(event) =>
+                                    setSaspayNetwork(event.target.value)
+                                  }
+                                  className="w-full rounded-md border px-3 py-2"
+                                />
+                              </label>
+                              <label className="block space-y-1 text-sm">
+                                <span>{t("saspayPhone")}</span>
+                                <input
+                                  aria-label={t("saspayPhone")}
+                                  type="tel"
+                                  autoComplete="tel"
+                                  required
+                                  value={saspayPhone}
+                                  onChange={(event) =>
+                                    setSaspayPhone(event.target.value)
+                                  }
+                                  className="w-full rounded-md border px-3 py-2"
+                                />
+                              </label>
+                              <label className="block space-y-1 text-sm">
+                                <span>{t("saspayOtp")}</span>
+                                <input
+                                  aria-label={t("saspayOtp")}
+                                  inputMode="numeric"
+                                  autoComplete="one-time-code"
+                                  value={saspayOtp}
+                                  onChange={(event) =>
+                                    setSaspayOtp(event.target.value)
+                                  }
+                                  className="w-full rounded-md border px-3 py-2"
+                                />
+                              </label>
+                            </>
+                          )}
                         </div>
                       )}
 
